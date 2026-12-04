@@ -40,6 +40,9 @@ public class MenuCommand : ViewModelCommand<ApplicationViewModel>
             case "Views_3dViewer":
                 SnooperViewModel.Instance.Load(null);
                 break;
+            case "Views_AssetsExplorer":
+                contextViewModel.IsAssetsExplorerVisible = true;
+                break;
             case "Views_ExportSession":
                 Helper.OpenWindow<AdonisWindow>("Export Session", () => new ExportSessionWindow().Show());
                 break;
