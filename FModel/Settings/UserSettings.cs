@@ -95,6 +95,9 @@ public sealed class UserSettings : ViewModel
         set => SetProperty(ref _showChangelog, value);
     }
 
+    public Rect? MainWindowBounds { get; set; }
+    public bool MainWindowMaximized { get; set; }
+
     private string _outputDirectory;
     public string OutputDirectory
     {
