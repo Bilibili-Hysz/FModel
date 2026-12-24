@@ -7,7 +7,7 @@ using CUE4Parse.UE4.Versions;
 using CUE4Parse_Conversion.Options;
 using FModel.Settings;
 using FModel.ViewModels;
-using FModel.ViewModels.ApiEndpoints.Models;
+using FModel.Api.Models;
 using Serilog;
 
 namespace FModel.Services;
