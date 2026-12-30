@@ -158,8 +158,7 @@ public partial class MainWindow
         );
 
         await _applicationView.CUE4Parse.Initialize();
-        await _applicationView.AesManager.InitAes();
-        await _applicationView.UpdateProvider(true);
+        await _applicationView.ReloadAes();
 #if !DEBUG
         await _applicationView.CUE4Parse.InitInformation();
 #endif
@@ -403,7 +402,7 @@ public partial class MainWindow
                 ApplicationService.ApplicationView.SelectedLeftTabIndex = 1;
 
                 var childFolder = folder;
-                while (childFolder.Folders.Count == 1 && childFolder.AssetsList.Assets.Count == 0)
+                while (childFolder.Folders.Count == 1 && childFolder.AssetsList.Count == 0)
                 {
                     _applicationView.CUE4Parse.AssetsFolder.Expand(childFolder);
                     childFolder = childFolder.Folders[0];

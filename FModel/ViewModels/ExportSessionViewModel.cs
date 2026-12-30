@@ -287,18 +287,8 @@ public class ExportSessionViewModel : ViewModel
         }
         StartUiTimer();
 
-        string exportDirectory;
-        ExportOptions exportOptions;
-        if (Options.OverrideOptions)
-        {
-            exportDirectory = Options.OutputDirectory;
-            exportOptions = Options.BuildOptions();
-        }
-        else
-        {
-            exportDirectory = UserSettings.Default.ModelDirectory;
-            exportOptions = UserSettings.GetExportOptions();
-        }
+        var exportDirectory = Options.Directories.ExportsDirectory;
+        var exportOptions = Options.OverrideOptions ? Options.BuildOptions() : UserSettings.GetExportOptions();
 
         // Do not use Progress<T> here: when constructed on the WPF thread it posts
         // one Dispatcher work item per asset. A large export would therefore queue

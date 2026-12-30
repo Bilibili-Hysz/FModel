@@ -1,4 +1,5 @@
 using System;
+using System.Runtime;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -9,6 +10,7 @@ using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
+using System.Windows.Threading;
 using AdonisUI.Controls;
 using CUE4Parse;
 using CUE4Parse.Compression;
@@ -46,7 +48,7 @@ using CUE4Parse.UE4.Assets.Exports;
 using CUE4Parse.UE4.Assets.Exports.Animation;
 using CUE4Parse.UE4.Assets.Exports.Criware;
 using CUE4Parse.UE4.Assets.Exports.Engine;
-using CUE4Parse.UE4.Assets.Exports.Fmod;
+using CUE4Parse.UE4.Assets.Exports.FMod;
 using CUE4Parse.UE4.Assets.Exports.GeometryCollection;
 using CUE4Parse.UE4.Assets.Exports.HairStrands;
 using CUE4Parse.UE4.Assets.Exports.Houdini;
@@ -355,6 +357,9 @@ public class CUE4ParseViewModel : ViewModel
         var aesMax = Provider.RequiredKeys.Count + Provider.Keys.Count;
         var archiveMax = Provider.UnloadedVfs.Count + Provider.MountedVfs.Count;
         Log.Information($"Project: {Provider.ProjectName} | Mounted: {Provider.MountedVfs.Count}/{archiveMax} | AES: {Provider.Keys.Count}/{aesMax} | Files: x{Provider.Files.Count}");
+
+        GCSettings.LargeObjectHeapCompactionMode = GCLargeObjectHeapCompactionMode.CompactOnce;
+        GC.Collect(GC.MaxGeneration, GCCollectionMode.Aggressive, true, true);
     }
 
     public void ClearProvider()
@@ -406,11 +411,13 @@ public class CUE4ParseViewModel : ViewModel
 
     public void ApplyMappingFile(string path)
     {
-        var mappings = MappingFile.CreateProvider(path);
-        var endpoint = UserSettings.Default.CurrentDir.Endpoints[(int) EEndpointType.Mapping];
-        Provider.MappingsContainer = mappings;
-        endpoint.FilePath = path;
-        endpoint.Overwrite = true;
+        LoadMappingFile(path);
+        UserSettings.Default.CurrentDir.SaveMapping(path);
+    }
+
+    private void LoadMappingFile(string path)
+    {
+        Provider.MappingsContainer = MappingFile.CreateProvider(path);
         _appliedLocalMappingPath = path;
         LogLoadedMappings(ELog.Information);
     }
@@ -428,7 +435,7 @@ public class CUE4ParseViewModel : ViewModel
         var endpoint = UserSettings.Default.CurrentDir.Endpoints[(int) EEndpointType.Mapping];
         if (GetLocalMappingPath(endpoint) is { } path)
         {
-            ApplyMappingFile(path);
+            LoadMappingFile(path);
             return Task.CompletedTask;
         }
 
@@ -452,7 +459,7 @@ public class CUE4ParseViewModel : ViewModel
                 endpoint.Path = "$.mappings.ZStandard";
             }
 
-            var mappingsFolder = CacheService.MappingsDirectory;
+            var mappingsFolder = Directory.CreateDirectory(UserSettings.Default.MappingsDirectory).FullName;
             var mappings = _api.DynamicApi.GetMappings(CancellationToken.None, endpoint.Url, endpoint.Path);
             if (mappings is { Length: > 0 })
             {
@@ -616,13 +623,13 @@ public class CUE4ParseViewModel : ViewModel
 
     private void BulkFolder(CancellationToken cancellationToken, TreeItem folder, Action<GameFile> action)
     {
-        foreach (var entry in folder.AssetsList.Assets)
+        foreach (var entry in folder.AssetsList.Files)
         {
             Thread.Yield();
             cancellationToken.ThrowIfCancellationRequested();
             try
             {
-                action(entry.Asset);
+                action(entry);
             }
             catch
             {
@@ -635,10 +642,10 @@ public class CUE4ParseViewModel : ViewModel
 
     public void ExportFolder(CancellationToken cancellationToken, TreeItem folder)
     {
-        Parallel.ForEach(folder.AssetsList.Assets, entry =>
+        Parallel.ForEach(folder.AssetsList.Files, entry =>
         {
             cancellationToken.ThrowIfCancellationRequested();
-            ExportData(entry.Asset);
+            ExportData(entry);
         });
 
         foreach (var f in folder.Folders) ExportFolder(cancellationToken, f);
@@ -661,6 +668,7 @@ public class CUE4ParseViewModel : ViewModel
         var saveTextures = HasFlag(bulk, EBulkType.Textures);
         var saveAudio = HasFlag(bulk, EBulkType.Audio);
         var saveDecompiled = HasFlag(bulk, EBulkType.Code);
+        var audioPlayer = CreateAudioPreview();
         switch (entry.Extension)
         {
             case "uasset":
@@ -714,7 +722,7 @@ public class CUE4ParseViewModel : ViewModel
                 var end = exportEmbeddedFiles ? result.Package.ExportMapLength : result.ExclusiveEnd;
                 for (var i = start; i < end; i++)
                 {
-                    if (CheckExport(cancellationToken, result.Package, i, bulk))
+                    if (CheckExport(cancellationToken, result.Package, i, audioPlayer, bulk))
                         break;
                 }
 
@@ -910,7 +918,7 @@ public class CUE4ParseViewModel : ViewModel
                 var directory = Path.GetDirectoryName(entry.Path) ?? "/FMOD/Desktop/";
                 foreach (var sound in extractedSounds)
                 {
-                    SaveAndPlaySound(cancellationToken, Path.Combine(directory, sound.Name), sound.Extension, sound.Data, saveAudio, updateUi);
+                    SaveAndPlaySound(cancellationToken, audioPlayer, Path.Combine(directory, sound.Name), sound.Extension, sound.Data, saveAudio, updateUi);
                 }
 
                 break;
@@ -925,7 +933,7 @@ public class CUE4ParseViewModel : ViewModel
                 var medias = WwiseProvider.ExtractBankSounds(wwise);
                 foreach (var media in medias)
                 {
-                    SaveAndPlaySound(cancellationToken, media.OutputPath, media.Extension, media.Data?.GetData() ?? [], saveAudio, updateUi);
+                    SaveAndPlaySound(cancellationToken, audioPlayer, media.OutputPath, media.Extension, media.Data?.GetData() ?? [], saveAudio, updateUi);
                 }
 
                 break;
@@ -941,7 +949,7 @@ public class CUE4ParseViewModel : ViewModel
                 var extractedSounds = CriWareProvider.ExtractCriWareSounds(awbReader, archive.Name);
                 foreach (var sound in extractedSounds)
                 {
-                    SaveAndPlaySound(cancellationToken, Path.Combine(directory, sound.Name), sound.Extension, sound.Data, saveAudio, updateUi);
+                    SaveAndPlaySound(cancellationToken, audioPlayer, Path.Combine(directory, sound.Name), sound.Extension, sound.Data, saveAudio, updateUi);
                 }
 
                 break;
@@ -957,7 +965,7 @@ public class CUE4ParseViewModel : ViewModel
                 var extractedSounds = CriWareProvider.ExtractCriWareSounds(acbReader, archive.Name);
                 foreach (var sound in extractedSounds)
                 {
-                    SaveAndPlaySound(cancellationToken, Path.Combine(directory, sound.Name), sound.Extension, sound.Data, saveAudio, updateUi);
+                    SaveAndPlaySound(cancellationToken, audioPlayer, Path.Combine(directory, sound.Name), sound.Extension, sound.Data, saveAudio, updateUi);
                 }
 
                 break;
@@ -972,7 +980,7 @@ public class CUE4ParseViewModel : ViewModel
                 // todo: CSCore.MediaFoundation.MediaFoundationException The byte stream type of the given URL is unsupported. case "aif":
             {
                 var data = Provider.SaveAsset(entry);
-                SaveAndPlaySound(cancellationToken, entry.PathWithoutExtension, entry.Extension, data, saveAudio, updateUi);
+                SaveAndPlaySound(cancellationToken, audioPlayer, entry.PathWithoutExtension, entry.Extension, data, saveAudio, updateUi);
 
                 break;
             }
@@ -1078,8 +1086,8 @@ public class CUE4ParseViewModel : ViewModel
         void ProcessRocoBinFile(GameFile entry, bool updateUi, bool saveProperties)
         {
             TabControl.SelectedTab.Highlighter = AvalonExtensions.HighlighterSelector("json");
-            var nonFileName = "/" + entry.NameWithoutExtension + ".non";
-            var nonPath = Provider.Files.Keys.FirstOrDefault(k => k.EndsWith(nonFileName, StringComparison.OrdinalIgnoreCase));
+            var nonFileName = entry.NameWithoutExtension + ".non";
+            var nonPath = Provider.Files.Values.FirstOrDefault(f => f.Folder.Length > 0 && f.Name.Equals(nonFileName, StringComparison.OrdinalIgnoreCase))?.Path;
 
             // I will only get one localization file because they did not translate any languages, lol
             var locPathKey = entry.Path.Replace("/BinData/", "/BinLocalize/zh_Hans/").Replace("/BinDataCompressed/", "/BinLocalize/zh_Hans/");
@@ -1173,7 +1181,7 @@ public class CUE4ParseViewModel : ViewModel
                     continue;
                 }
                 var fileName = Path.ChangeExtension(category, ".json");
-                var directory = Path.Combine(UserSettings.Default.PropertiesDirectory,
+                var directory = Path.Combine(ExportSessionViewModel.Instance.Options.Directories.PropertiesDirectory,
                     UserSettings.Default.KeepDirectoryStructure ? entry.Directory : "", entry.Name, fileName).Replace('\\', '/');
 
                 Directory.CreateDirectory(directory.SubstringBeforeLast('/'));
@@ -1283,14 +1291,15 @@ public class CUE4ParseViewModel : ViewModel
         TabControl.SelectedTab.Highlighter = AvalonExtensions.HighlighterSelector(""); // json
         TabControl.SelectedTab.SetDocumentText(JsonConvert.SerializeObject(result.GetDisplayData(), Formatting.Indented), false, false);
 
+        var audioPlayer = CreateAudioPreview();
         for (var i = result.InclusiveStart; i < result.ExclusiveEnd; i++)
         {
-            if (CheckExport(cancellationToken, result.Package, i))
+            if (CheckExport(cancellationToken, result.Package, i, audioPlayer))
                 break;
         }
     }
 
-    private bool CheckExport(CancellationToken cancellationToken, IPackage pkg, int index, EBulkType bulk = EBulkType.None) // return true once you want to stop searching for exports
+    private bool CheckExport(CancellationToken cancellationToken, IPackage pkg, int index, Lazy<AudioPlayer> audioPlayer, EBulkType bulk = EBulkType.None) // return true once you want to stop searching for exports
     {
         var isNone = bulk == EBulkType.None;
         var updateUi = !HasFlag(bulk, EBulkType.Auto);
@@ -1395,7 +1404,7 @@ public class CUE4ParseViewModel : ViewModel
 
                 var bitmap = new SKBitmap(size, size);
                 using var canvas = new SKCanvas(bitmap);
-                using var paint = new SKPaint { IsAntialias = true, FilterQuality = SKFilterQuality.Medium };
+                using var paint = new SKPaint { IsAntialias = true };
 
                 canvas.Scale(s);
                 canvas.Translate(-b.Left, -b.Top);
@@ -1404,7 +1413,7 @@ public class CUE4ParseViewModel : ViewModel
                 if (saveTextures)
                 {
                     var fileName = sourceFile.SubstringAfterLast('/');
-                    var path = Path.Combine(UserSettings.Default.TextureDirectory,
+                    var path = Path.Combine(ExportSessionViewModel.Instance.Options.Directories.TextureDirectory,
                         UserSettings.Default.KeepDirectoryStructure ? TabControl.SelectedTab.Entry.Directory : "", fileName!).Replace('\\', '/');
 
                     Directory.CreateDirectory(path.SubstringBeforeLast('/'));
@@ -1444,7 +1453,7 @@ public class CUE4ParseViewModel : ViewModel
             {
                 var audioName = Path.GetFileNameWithoutExtension(externalSource.ExternalSourcePath);
                 var outputPath = Path.Combine(TabControl.SelectedTab.Entry.PathWithoutExtension.Replace('\\', '/').SubstringBeforeLast('/'), audioName);
-                SaveAndPlaySound(cancellationToken, outputPath, "wem", externalSource.Data?.WemFile?.GetData() ?? [], saveAudio, updateUi);
+                SaveAndPlaySound(cancellationToken, audioPlayer, outputPath, "wem", externalSource.Data?.WemFile?.GetData() ?? [], saveAudio, updateUi);
                 return false;
             }
             case UAkAudioBank when (isNone || saveAudio) && pointer.Object.Value is UAkAudioBank soundBank:
@@ -1452,7 +1461,7 @@ public class CUE4ParseViewModel : ViewModel
                 var extractedSounds = WwiseProvider.ExtractBankSounds(soundBank);
                 foreach (var sound in extractedSounds)
                 {
-                    SaveAndPlaySound(cancellationToken, sound.OutputPath, sound.Extension, sound.Data?.GetData() ?? [], saveAudio, updateUi);
+                    SaveAndPlaySound(cancellationToken, audioPlayer, sound.OutputPath, sound.Extension, sound.Data?.GetData() ?? [], saveAudio, updateUi);
                 }
                 return false;
             }
@@ -1461,17 +1470,17 @@ public class CUE4ParseViewModel : ViewModel
                 var extractedSounds = WwiseProvider.ExtractAudioEventSounds(audioEvent);
                 foreach (var sound in extractedSounds)
                 {
-                    SaveAndPlaySound(cancellationToken, sound.OutputPath, sound.Extension, sound.Data?.GetData() ?? [], saveAudio, updateUi);
+                    SaveAndPlaySound(cancellationToken, audioPlayer, sound.OutputPath, sound.Extension, sound.Data?.GetData() ?? [], saveAudio, updateUi);
                 }
                 return false;
             }
-            case UFMODEvent when (isNone || saveAudio) && pointer.Object.Value is UFMODEvent fmodEvent:
+            case UFMODEvent and not UFMODSnapshot when (isNone || saveAudio) && pointer.Object.Value is UFMODEvent fmodEvent:
             {
                 var extractedSounds = FmodProvider.ExtractEventSounds(fmodEvent);
                 var directory = Path.GetDirectoryName(Provider.FixPath(fmodEvent.Owner?.Name ?? "/FMOD/Desktop/"));
                 foreach (var sound in extractedSounds)
                 {
-                    SaveAndPlaySound(cancellationToken, Path.Combine(directory, sound.Name).Replace("\\", "/"), sound.Extension, sound.Data, saveAudio, updateUi);
+                    SaveAndPlaySound(cancellationToken, audioPlayer, Path.Combine(directory, sound.Name).Replace("\\", "/"), sound.Extension, sound.Data, saveAudio, updateUi);
                 }
                 return false;
             }
@@ -1481,7 +1490,7 @@ public class CUE4ParseViewModel : ViewModel
                 var directory = Path.GetDirectoryName(Provider.FixPath(fmodBank.Owner?.Name ?? "/FMOD/Desktop/"));
                 foreach (var sound in extractedSounds)
                 {
-                    SaveAndPlaySound(cancellationToken, Path.Combine(directory, sound.Name).Replace("\\", "/"), sound.Extension, sound.Data, saveAudio, updateUi);
+                    SaveAndPlaySound(cancellationToken, audioPlayer, Path.Combine(directory, sound.Name).Replace("\\", "/"), sound.Extension, sound.Data, saveAudio, updateUi);
                 }
                 return false;
             }
@@ -1499,7 +1508,7 @@ public class CUE4ParseViewModel : ViewModel
                 var directory = Path.GetDirectoryName(Provider.FixPath(atomObject.Owner?.Name ?? "/Criware/"));
                 foreach (var sound in extractedSounds)
                 {
-                    SaveAndPlaySound(cancellationToken, Path.Combine(directory, sound.Name).Replace("\\", "/"), sound.Extension, sound.Data, saveAudio, updateUi);
+                    SaveAndPlaySound(cancellationToken, audioPlayer, Path.Combine(directory, sound.Name).Replace("\\", "/"), sound.Extension, sound.Data, saveAudio, updateUi);
                 }
                 return false;
             }
@@ -1515,7 +1524,7 @@ public class CUE4ParseViewModel : ViewModel
                 var extractedSounds = AudioPlayerViewModel.ExtractSquareEnixAudio(sabPath, data);
                 foreach (var soundPath in extractedSounds)
                 {
-                    SaveAndPlaySound(cancellationToken, soundPath, "wav", File.ReadAllBytes(soundPath), saveAudio, updateUi);
+                    SaveAndPlaySound(cancellationToken, audioPlayer, soundPath, "wav", File.ReadAllBytes(soundPath), saveAudio, updateUi);
                 }
                 return false;
             }
@@ -1535,7 +1544,7 @@ public class CUE4ParseViewModel : ViewModel
                     return false;
                 }
 
-                SaveAndPlaySound(cancellationToken, TabControl.SelectedTab.Entry.PathWithoutExtension.Replace('\\', '/'), audioFormat, data, saveAudio, updateUi);
+                SaveAndPlaySound(cancellationToken, audioPlayer, TabControl.SelectedTab.Entry.PathWithoutExtension.Replace('\\', '/'), audioFormat, data, saveAudio, updateUi);
                 return false;
             }
             case UAkMediaAsset when (isNone || saveAudio) && pointer.Object.Value is UAkMediaAsset akMediaAsset:
@@ -1547,12 +1556,12 @@ public class CUE4ParseViewModel : ViewModel
                     var shouldDecompress = UserSettings.Default.CompressedAudioMode is ECompressedAudio.PlayDecompressed;
                     akMediaAssetData.Decode(shouldDecompress, out var audioFormat, out var data);
 
-                    SaveAndPlaySound(cancellationToken, outputPath, audioFormat, data, saveAudio, updateUi);
+                    SaveAndPlaySound(cancellationToken, audioPlayer, outputPath, audioFormat, data, saveAudio, updateUi);
                 }
                 if (Provider.Versions.Game is GAME_GearsofWarEDay && akMediaAsset.CustomGameData is FByteBulkData bulkData)
                 {
                     var shouldDecompress = UserSettings.Default.CompressedAudioMode is ECompressedAudio.PlayDecompressed;
-                    SaveAndPlaySound(cancellationToken, outputPath, "WEM", bulkData.Data, saveAudio, updateUi);
+                    SaveAndPlaySound(cancellationToken, audioPlayer, outputPath, "WEM", bulkData.Data, saveAudio, updateUi);
                 }
                 return false;
             }
@@ -1569,13 +1578,13 @@ public class CUE4ParseViewModel : ViewModel
                             var outputPath = Path.Combine(TabControl.SelectedTab.Entry.PathWithoutExtension.Replace('\\', '/').SubstringBeforeLast('/'), audioName);
                             akMediaAssetData.Decode(shouldDecompress, out var audioFormat, out var data);
 
-                            SaveAndPlaySound(cancellationToken, outputPath, audioFormat, data, saveAudio, updateUi);
+                            SaveAndPlaySound(cancellationToken, audioPlayer, outputPath, audioFormat, data, saveAudio, updateUi);
                         }
                         if (Provider.Versions.Game is GAME_GearsofWarEDay && akMediaAsset.CustomGameData is FByteBulkData bulkData)
                         {
                             var audioName = akMediaAsset.MediaName ?? $"{akAudioEventData.Outer.Name} ({akMediaAsset.ID})";
                             var outputPath = Path.Combine(TabControl.SelectedTab.Entry.PathWithoutExtension.Replace('\\', '/').SubstringBeforeLast('/'), audioName);
-                            SaveAndPlaySound(cancellationToken, outputPath, "WEM", bulkData.Data, saveAudio, updateUi);
+                            SaveAndPlaySound(cancellationToken, audioPlayer, outputPath, "WEM", bulkData.Data, saveAudio, updateUi);
                         }
                     }
                 }
@@ -1587,7 +1596,7 @@ public class CUE4ParseViewModel : ViewModel
                 var extractedSounds = WwiseProvider.ExtractDialogBorderlands3(dialogPerformanceData);
                 foreach (var sound in extractedSounds)
                 {
-                    SaveAndPlaySound(cancellationToken, sound.OutputPath, sound.Extension, sound.Data?.GetData() ?? [], saveAudio, updateUi);
+                    SaveAndPlaySound(cancellationToken, audioPlayer, sound.OutputPath, sound.Extension, sound.Data?.GetData() ?? [], saveAudio, updateUi);
                 }
                 return false;
             }
@@ -1603,7 +1612,7 @@ public class CUE4ParseViewModel : ViewModel
                     var extractedSounds = WwiseProvider.ExtractAudioEventBorderlands4(ownerDirectory, faceFXAnimData.ID.Name, false);
                     foreach (var sound in extractedSounds)
                     {
-                        SaveAndPlaySound(cancellationToken, sound.OutputPath, sound.Extension, sound.Data?.GetData() ?? [], saveAudio, updateUi);
+                        SaveAndPlaySound(cancellationToken, audioPlayer, sound.OutputPath, sound.Extension, sound.Data?.GetData() ?? [], saveAudio, updateUi);
                     }
                 }
 
@@ -1618,7 +1627,7 @@ public class CUE4ParseViewModel : ViewModel
                     var extractedSounds = WwiseProvider.ExtractAudioEventBorderlands4(ownerDirectory, eventName, useSoundTag);
                     foreach (var sound in extractedSounds)
                     {
-                        SaveAndPlaySound(cancellationToken, sound.OutputPath, sound.Extension, sound.Data?.GetData() ?? [], saveAudio, updateUi);
+                        SaveAndPlaySound(cancellationToken, audioPlayer, sound.OutputPath, sound.Extension, sound.Data?.GetData() ?? [], saveAudio, updateUi);
                     }
                 }
 
@@ -1630,7 +1639,7 @@ public class CUE4ParseViewModel : ViewModel
                 var extractedSounds = WwiseProvider.ExtractWubAudioEventSounds(wubAudioEvent);
                 foreach (var sound in extractedSounds)
                 {
-                    SaveAndPlaySound(cancellationToken, sound.OutputPath, sound.Extension, sound.Data?.GetData() ?? [], saveAudio, updateUi);
+                    SaveAndPlaySound(cancellationToken, audioPlayer, sound.OutputPath, sound.Extension, sound.Data?.GetData() ?? [], saveAudio, updateUi);
                 }
                 return false;
             }
@@ -1641,7 +1650,7 @@ public class CUE4ParseViewModel : ViewModel
                     .ToList();
                 foreach (var entry in files)
                 {
-                    SaveAndPlaySound(cancellationToken, entry.PathWithoutExtension, entry.Extension, entry.Read(), saveAudio, updateUi);
+                    SaveAndPlaySound(cancellationToken, audioPlayer, entry.PathWithoutExtension, entry.Extension, entry.Read(), saveAudio, updateUi);
                 }
                 return false;
             }
@@ -1654,7 +1663,7 @@ public class CUE4ParseViewModel : ViewModel
                 var extractedSounds = WwiseProvider.ExtractBankSounds(orpheusBank.SoundBank);
                 foreach (var sound in extractedSounds)
                 {
-                    SaveAndPlaySound(cancellationToken, sound.OutputPath, sound.Extension, sound.Data?.GetData() ?? [], saveAudio, updateUi);
+                    SaveAndPlaySound(cancellationToken, audioPlayer, sound.OutputPath, sound.Extension, sound.Data?.GetData() ?? [], saveAudio, updateUi);
                 }
 
                 return false;
@@ -1665,7 +1674,7 @@ public class CUE4ParseViewModel : ViewModel
                 var extractedSounds = WwiseProvider.ExtractGothamKnightsAudioEventSounds(orpheusEvent);
                 foreach (var sound in extractedSounds)
                 {
-                    SaveAndPlaySound(cancellationToken, sound.OutputPath, sound.Extension, sound.Data?.GetData() ?? [], saveAudio, updateUi);
+                    SaveAndPlaySound(cancellationToken, audioPlayer, sound.OutputPath, sound.Extension, sound.Data?.GetData() ?? [], saveAudio, updateUi);
                 }
 
                 return false;
@@ -1734,7 +1743,7 @@ public class CUE4ParseViewModel : ViewModel
             if (exportIndex < 0) throw new InvalidOperationException("The loaded static mesh is absent from its owner export map.");
             var resolvedExport = new FPackageIndex(owner, exportIndex + 1).ResolvedObject?.Object?.Value;
             FModelV3NewPipelineOneShotExecution.RequireExactExportIdentity(staticMesh, resolvedExport);
-            if (!CheckExport(cancellationToken, owner, exportIndex, EBulkType.Meshes | EBulkType.Auto))
+            if (!CheckExport(cancellationToken, owner, exportIndex, CreateAudioPreview(), EBulkType.Meshes | EBulkType.Auto))
                 throw new InvalidOperationException("The normal host export route did not report success.");
 
             var results = await ExportSessionViewModel.Instance.Session.RunAsync(
@@ -1850,12 +1859,15 @@ public class CUE4ParseViewModel : ViewModel
         return true;
     }
 
-    private void SaveAndPlaySound(CancellationToken cancellationToken, string fullPath, string ext, byte[] data, bool saveAudio, bool updateUi)
+    // Stop previewing extracted sounds when the player is closed
+    private static Lazy<AudioPlayer> CreateAudioPreview() => new(() => Helper.GetWindow<AudioPlayer>("Audio Player", () => new AudioPlayer().Show()));
+
+    private void SaveAndPlaySound(CancellationToken cancellationToken, Lazy<AudioPlayer> audioPlayer, string fullPath, string ext, byte[] data, bool saveAudio, bool updateUi)
     {
         if (fullPath.StartsWith('/')) fullPath = fullPath[1..];
         var extLower = ext.ToLowerInvariant();
         var baseFilePath = UserSettings.Default.KeepDirectoryStructure ? fullPath : fullPath.SubstringAfterLast('/');
-        var combinedPath = Path.Combine(UserSettings.Default.AudioDirectory, baseFilePath);
+        var combinedPath = Path.Combine(ExportSessionViewModel.Instance.Options.Directories.AudioDirectory, baseFilePath);
         var savedAudioPath = Path.ChangeExtension(combinedPath, extLower).Replace('\\', '/');
 
         if (saveAudio)
@@ -1898,15 +1910,19 @@ public class CUE4ParseViewModel : ViewModel
         if (!updateUi)
             return;
 
-        // TODO
-        // since we are currently in a thread, the audio player's lifetime (memory-wise) will keep the current thread up and running until fmodel itself closes
-        // the solution would be to kill the current thread at this line and then open the audio player without "Application.Current.Dispatcher.Invoke"
-        // but the ThreadWorkerViewModel is an idiot and doesn't understand we want to kill the current thread inside the current thread and continue the code
-        Application.Current.Dispatcher.Invoke(delegate
+        var loaded = Application.Current.Dispatcher.Invoke(() =>
         {
-            var audioPlayer = Helper.GetWindow<AudioPlayer>("Audio Player", () => new AudioPlayer().Show());
-            audioPlayer.Load(data, savedAudioPath);
-        });
+            var player = audioPlayer.Value;
+            if (!player.IsVisible)
+                return false;
+
+            player.Load(data, savedAudioPath);
+            return true;
+        }, DispatcherPriority.Background, cancellationToken);
+
+        // End the worker job instead of reading and discarding every remaining sound
+        if (!loaded)
+            throw new OperationCanceledException("Audio preview closed.");
     }
 
     private void SaveExport(UObject export)

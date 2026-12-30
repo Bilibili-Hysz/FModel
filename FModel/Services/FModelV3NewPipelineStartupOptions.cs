@@ -156,7 +156,7 @@ internal static class FModelV3NewPipelineStartupOptions
         settings.MeshExportFormat = EMeshFormat.UEFormat;
         settings.SaveEmbeddedMaterials = true;
 
-        var directory = DirectorySettings.Default("V3NewPipelineOneShot", profile.FixtureRoot, true, profile.GameProfile, aes ?? string.Empty);
+        var directory = GameSettings.Default("V3NewPipelineOneShot", profile.FixtureRoot, true, profile.GameProfile);
         directory.AesKeys = new AesResponse
         {
             MainKey = aes ?? string.Empty,

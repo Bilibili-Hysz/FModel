@@ -17,7 +17,7 @@ using Newtonsoft.Json;
 
 namespace FModel.Settings;
 
-public sealed class UserSettings : ViewModel
+public sealed class UserSettings : OutputDirectorySettings
 {
     public static UserSettings Default { get; set; }
     // Keep this customized distribution self-contained so it never shares the
@@ -44,7 +44,6 @@ public sealed class UserSettings : ViewModel
         var directory = Path.GetDirectoryName(FilePath);
         if (!string.IsNullOrEmpty(directory))
             Directory.CreateDirectory(directory);
-        Default.PerDirectory[Default.CurrentDir.GameDirectory] = Default.CurrentDir;
         File.WriteAllText(FilePath, JsonConvert.SerializeObject(Default, Formatting.Indented));
     }
 
@@ -85,7 +84,10 @@ public sealed class UserSettings : ViewModel
             tgaRleCompression: Default.TgaRleCompression,
             includeDisabledMeshSections: Default.IncludeDisabledMeshSections,
             animatedTextureFormat: Default.AnimatedTextureExportFormat
-        );
+        )
+        {
+            Directories = Default.GetExportDirectories()
+        };
     }
 
     private bool _showChangelog = true;
@@ -98,60 +100,10 @@ public sealed class UserSettings : ViewModel
     public Rect? MainWindowBounds { get; set; }
     public bool MainWindowMaximized { get; set; }
 
-    private string _outputDirectory;
-    public string OutputDirectory
-    {
-        get => _outputDirectory;
-        set => SetProperty(ref _outputDirectory, value);
-    }
-
-    [JsonIgnore] public string ExportsDirectory => Path.Combine(OutputDirectory, "Exports");
     [JsonIgnore] public string BackupsDirectory => Path.Combine(OutputDirectory, "Backups");
     [JsonIgnore] public string LogsDirectory => Path.Combine(OutputDirectory, "Logs");
     [JsonIgnore] public string MappingsDirectory => Path.Combine(OutputDirectory, "Mappings");
     [JsonIgnore] public string CacheDirectory => Path.Combine(OutputDirectory, ".data");
-
-    private string _rawDataDirectory;
-    public string RawDataDirectory
-    {
-        get => _rawDataDirectory;
-        set => SetProperty(ref _rawDataDirectory, value);
-    }
-
-    private string _propertiesDirectory;
-    public string PropertiesDirectory
-    {
-        get => _propertiesDirectory;
-        set => SetProperty(ref _propertiesDirectory, value);
-    }
-
-    private string _textureDirectory;
-    public string TextureDirectory
-    {
-        get => _textureDirectory;
-        set => SetProperty(ref _textureDirectory, value);
-    }
-
-    private string _audioDirectory;
-    public string AudioDirectory
-    {
-        get => _audioDirectory;
-        set => SetProperty(ref _audioDirectory, value);
-    }
-
-    private string _codeDirectory;
-    public string CodeDirectory
-    {
-        get => _codeDirectory;
-        set => SetProperty(ref _codeDirectory, value);
-    }
-
-    private string _modelDirectory;
-    public string ModelDirectory
-    {
-        get => _modelDirectory;
-        set => SetProperty(ref _modelDirectory, value);
-    }
 
     private string _gameDirectory = string.Empty;
     public string GameDirectory
@@ -203,6 +155,13 @@ public sealed class UserSettings : ViewModel
     {
         get => _audioPlayerVolume;
         set => SetProperty(ref _audioPlayerVolume, value);
+    }
+
+    private bool _audioPlayerAutoPlayNext = true;
+    public bool AudioPlayerAutoPlayNext
+    {
+        get => _audioPlayerAutoPlayNext;
+        set => SetProperty(ref _audioPlayerAutoPlayNext, value);
     }
 
     private ELoadingMode _loadingMode = ELoadingMode.All;
@@ -354,15 +313,15 @@ public sealed class UserSettings : ViewModel
         set => SetProperty(ref _jsonHighlightTheme, value);
     }
 
-    private IDictionary<string, DirectorySettings> _perDirectory = new Dictionary<string, DirectorySettings>();
-    public IDictionary<string, DirectorySettings> PerDirectory
+    private IDictionary<string, GameSettings> _perDirectory = new Dictionary<string, GameSettings>();
+    public IDictionary<string, GameSettings> PerDirectory
     {
         get => _perDirectory;
         set => SetProperty(ref _perDirectory, value);
     }
 
     [JsonIgnore]
-    public DirectorySettings CurrentDir { get; set; }
+    public GameSettings CurrentDir { get; set; }
 
     /// <summary>
     /// TO DELETEEEEEEEEEEEEE
